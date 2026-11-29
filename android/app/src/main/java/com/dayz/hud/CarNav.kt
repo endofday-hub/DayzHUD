@@ -154,7 +154,8 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
             }.build())
             .addAction(Action.Builder().setTitle("안내 종료").setOnClickListener { KakaoGuidance.stop() }.build())
         val info = RoutingInfo.Builder().setCurrentStep(step(s.rg, s.tbt.turnName, s.tbt, s.laneColors), distance(s.tbt.turnDistance))
-        s.nextRg?.let { info.setNextStep(step(it, "")) }
+        // 카드 아래 회색 줄 = 그다음 회전. 바로 이어질 때만 (멀면 지금 회전과 헷갈림 — 실차: 22km 직진 아래 직진)
+        s.nextRg?.takeIf { showsNext(s) }?.let { info.setNextStep(step(it, "")) }
         return NavigationTemplate.Builder().setActionStrip(strip.build())
             .setMapActionStrip(mapButtons()).setPanModeListener { }
             .setNavigationInfo(info.build()).setDestinationTravelEstimate(estimate(s.tbt))
@@ -171,7 +172,7 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
         // 즐겨찾기(폰 검색 화면에서 ★로 고정)가 최근 목적지보다 위
         val fav = Favorites.load(prefs)
         for (p in Favorites.withRecents(fav, Recents.load(prefs)).take(limit - 2)) list.addItem(
-            Row.Builder().setTitle(if (fav.any(p::same)) "★ ${p.name}" else p.name).addText(p.address.ifEmpty { " " }).setBrowsable(true)
+            Row.Builder().setTitle(if (fav.any(p::same)) "★ ${p.name}" else p.name).addText(p.address.ifEmpty { " " }).setBrowsable(true)
                 .setOnClickListener { chooseFromCar(carContext, screenManager, p, simul) }.build(),
         )
         // 시험용이라 맨 아래
@@ -190,7 +191,7 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
         .addAction(Action.PAN)
         .addAction(Action.Builder().setIcon(plusIcon).setOnClickListener { zoomBy(1 / 1.5f) }.build())
         .addAction(Action.Builder().setIcon(minusIcon).setOnClickListener { zoomBy(1 / 0.667f) }.build())
-        .addAction(Action.Builder().setIcon(hereIcon).setOnClickListener { free = null; zoom = baseZoom; camZoom = null; settled = false }.build())
+        .addAction(Action.Builder().setIcon(hereIcon).setOnClickListener { home.run() }.build())
         .build()
 
     private fun glyph(draw: Canvas.(Paint) -> Unit) = CarIcon.Builder(IconCompat.createWithBitmap(
@@ -217,6 +218,17 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
         zoom = ((zoom ?: baseZoom ?: m.zoom) * k).coerceIn(0.5f, 2000f)
         camZoom = camZoom?.times(k) // 버튼·핀치는 바로 (속도 변화만 천천히)
         settled = false
+        homeLater()
+    }
+
+    // 현재 위치로: 끌어 놓은 자리·고른 축척을 버리고 내 차 따라가기 (◎ 버튼, 끌기·확대·축소 뒤 5초 손 안 대면 저절로)
+    private val home = object : Runnable {
+        override fun run() { frames.removeCallbacks(this); free = null; zoom = baseZoom; camZoom = null; settled = false }
+    }
+    private val HOME_MS = 5_000L
+    private fun homeLater() {
+        frames.removeCallbacks(home)
+        frames.postDelayed(home, HOME_MS)
     }
 
     // 차량 계기판·순정 HUD로 가는 안내 (AA가 차에 전달)
@@ -373,24 +385,33 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
             canvas.restore()
         }
         hwOverlay?.let { b ->
-            // 보이는 영역의 왼쪽 위 (오른쪽은 정보판). 줄이는 규칙은 정보판과 같음
             val v = visible ?: Rect(0, 0, surfaceSize.first, surfaceSize.second)
-            val s = minOf(1f, (v.width() / 2f - PANEL_MARGIN * 2) / b.width, v.height() * 0.6f / b.height).coerceAtLeast(0.5f)
+            val g = KakaoGuidance.state
+            // 전체 화면 (회전 카드가 왼쪽): 회전 카드 아래 ~ 도착 시간 카드 위 사이. 들어가게 줄임
+            // 화면 분할 (회전 카드가 위): 보이는 영역 왼쪽 위 = 이미 카드 아래. 줄이는 규칙은 정보판과 같음
+            val (x, y, w, h) = if (v.left > surfaceSize.first * 0.3f) {
+                val top = CARD_TOP + CARD_MAIN_H + PANEL_MARGIN +
+                    (if (g != null && g.tbt.lane && g.tbt.laneTurnInfo.isNotEmpty()) CARD_LANES_H else 0f) +
+                    (if (g != null && showsNext(g)) CARD_NEXT_H else 0f)
+                listOf(CARD_LEFT, top, v.left - CARD_LEFT - PANEL_MARGIN, v.bottom - ETA_H - PANEL_MARGIN - top)
+            } else listOf(v.left + PANEL_MARGIN, v.top + PANEL_MARGIN, v.width() / 2f - PANEL_MARGIN * 2, v.height() * 0.6f)
+            val s = minOf(1f, w / b.width, h / b.height).coerceAtLeast(0.5f)
             canvas.save()
-            canvas.translate(v.left + PANEL_MARGIN, v.top + PANEL_MARGIN)
+            canvas.translate(x, y)
             canvas.scale(s, s)
             canvas.drawBitmap(b, 0f, 0f, carPaint)
             canvas.restore()
         }
     }
 
-    // 지도 끌기: 내 차 따라가기를 멈추고 그 자리 보기 (현재 위치 버튼으로 복귀)
+    // 지도 끌기: 내 차 따라가기를 멈추고 그 자리 보기 (현재 위치 버튼이나 5초 뒤 복귀)
     override fun onScroll(distanceX: Float, distanceY: Float) {
         frames.post {
             val m = map ?: return@post
             val c = m.katecToScreen(free ?: drawn ?: return@post)
             free = m.screenToKatec(FloatPoint(c.x + distanceX, c.y + distanceY))
             settled = false
+            homeLater()
         }
     }
 
@@ -400,10 +421,19 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
 
     // 위쪽 버튼(옵션·재탐색·안내 종료)과 지도 버튼이 나왔다 숨으면 보이는 영역의 위·오른쪽만 줄었다 늘었다 함
     // → 정보판·교통량 막대·내 차가 따라 움직이지 않게 넓은 쪽을 유지 (버튼은 그 위에 겹쳐 보임).
-    // 왼쪽·아래가 바뀌면 (화면 바뀜·화면 분할) 새 영역으로
+    // 왼쪽·아래가 바뀌면 (화면 바뀜·화면 분할) 새 영역으로.
+    // 위만 바뀌면 (오른쪽 그대로) 버튼이 아니라 회전 카드 높이가 바뀐 것 (화면 분할에서 차로 그림이 붙으면 88→129) → 새 영역으로.
+    // 넓은 쪽을 유지하면 정보판·고속도로 카드가 카드 밑에 깔림 (0.1.12 실차).
+    // 넓은 쪽은 화면 모양(왼쪽·아래)마다 기억: 분할 → 전체로 오면 버튼이 보이는 좁은 영역이 먼저 와서
+    // 교통량 막대가 지도 버튼 옆에 붙었다가 버튼이 숨으면 옮겨 갔음 (0.1.12 실차) → 전에 본 넓은 영역을 바로 씀
+    private val wideAreas = HashMap<Pair<Int, Int>, Rect>()
+
     override fun onVisibleAreaChanged(r: Rect) {
         val v = visible
-        val next = if (v != null && v.left == r.left && v.bottom == r.bottom) Rect(r).apply { union(v) } else r
+        val key = r.left to r.bottom
+        val wide = wideAreas[key]
+        val next = if (wide != null && wide.right != r.right) Rect(r).apply { union(wide) } else Rect(r)
+        wideAreas[key] = next
         if (next != v) HudService.log("차량 화면 보이는 영역 $next (받은 값 $r)")
         visible = next
         // 정차 중(settled)이면 지도 카메라가 옛 자리에 남아 내 차 아이콘과 어긋남 → 다음 프레임에 새 자리로.
@@ -427,6 +457,16 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
     private val CAM_TAU = 600f // ms. 지도 방향이 길 방향을 따라가는 시간 상수 (꼭짓점마다 꺾이는 걸 부드럽게)
     private val ARROW_TAU = 150f // ms. 내 차 화살표
     private val PANEL_MARGIN = 12f
+    private val NEXT_GAP = 300 // m. 지금 회전 뒤 이 거리 안에 다음 회전이 있을 때만 카드 아래에 보임
+    private fun showsNext(s: KakaoGuidance.State) = s.nextRg != null && s.tbt.nextTurnDistance - s.tbt.turnDistance in 0..NEXT_GAP
+    // 전체 화면 AA 카드 자리 (800x374). AA가 카드 크기를 안 알려 줌 → 0.1.12 실차 사진으로 잰 값.
+    // ponytail: 다른 차·AA 버전에서 카드 크기가 다르면 고속도로 카드가 겹침 — 그땐 다시 재거나 위쪽 자리로
+    private val CARD_LEFT = 14f
+    private val CARD_TOP = 15f
+    private val CARD_MAIN_H = 90f // 회전 화살표·거리·이름
+    private val CARD_LANES_H = 43f // 차로 그림 줄
+    private val CARD_NEXT_H = 47f // 그다음 회전 회색 줄
+    private val ETA_H = 75f // 아래 도착 시간 카드 (보이는 영역 아래 끝부터)
     private val PANEL_W = 270 // 정보판 폭 (글줄 "신호·과속 카메라 137m"이 들어가게)
     private val PASSED_GRAY = 0xFF8A8F98.toInt()
     // ponytail: 경로선 굵기(theme.lineWidth)와 폴리라인 굵기 단위가 달라 배율로 맞춤. DHU 실측: 파란 선(테두리 포함) 15px, 1배 ≈ 4.8px → 3배
