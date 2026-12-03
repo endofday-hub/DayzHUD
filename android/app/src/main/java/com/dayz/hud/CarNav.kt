@@ -126,8 +126,7 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
             override fun onCreate(owner: LifecycleOwner) { KakaoGuidance.listeners += onState; updateTrip() }
             override fun onDestroy(owner: LifecycleOwner) {
                 KakaoGuidance.listeners -= onState
-                if (navigating) nav.navigationEnded()
-                navigating = false
+                if (navigating) endTrip()
             }
         })
     }
@@ -172,7 +171,7 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
         // 즐겨찾기(폰 검색 화면에서 ★로 고정)가 최근 목적지보다 위
         val fav = Favorites.load(prefs)
         for (p in Favorites.withRecents(fav, Recents.load(prefs)).take(limit - 2)) list.addItem(
-            Row.Builder().setTitle(if (fav.any(p::same)) "★ ${p.name}" else p.name).addText(p.address.ifEmpty { " " }).setBrowsable(true)
+            Row.Builder().setTitle(KakaoNaviMapping.oneLine(if (fav.any(p::same)) "★ ${p.name}" else p.name)).addText(p.address.ifEmpty { " " }).setBrowsable(true)
                 .setOnClickListener { chooseFromCar(carContext, screenManager, p, simul) }.build(),
         )
         // 시험용이라 맨 아래
@@ -235,8 +234,7 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
     private fun updateTrip() {
         val s = KakaoGuidance.state
         if (s == null || KakaoGuidance.safeMode) {
-            if (navigating) nav.navigationEnded()
-            navigating = false
+            if (navigating) endTrip()
             return
         }
         if (!navigating) nav.navigationStarted()
@@ -251,6 +249,15 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
                 .setCurrentRoad(s.tbt.turnName)
                 .build(),
         )
+    }
+
+    // 안내 끝: navigationEnded만 하면 AA가 마지막 목적지 칸("20m · 목적지")을 오른쪽 위에 계속 띄우고
+    // 그 자리의 옵션·안전운행 버튼이 안 나옴 (0.1.13 실차) → 빈 Trip으로 지운 다음 끝냄
+    private fun endTrip() {
+        runCatching { nav.updateTrip(Trip.Builder().build()) }
+        nav.navigationEnded()
+        navigating = false
+        HudService.log("차량: 안내 끝 알림")
     }
 
     // lanes = 차로 정보가 있으면 회전 카드 아래(와 계기판)에 차로 그림. laneColors = 차로마다 노면 유도선 색 (그 차로 안내 화살표를 그 색으로)
@@ -526,7 +533,7 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
             // 경로 선택 중: fitTo 카메라는 moveCamera 직후가 아니라 나중에 반영됨 → 반영될 때까지 매 프레임 내 차 화면 자리를 다시 잼
             previewAt?.let { p -> map?.katecToScreen(p)?.let { q -> carPx = q.x to q.y } }
             // 지도가 멈춰 있어도 덧그림이 바뀌면 다시 합성 (움직일 땐 지도 프레임마다 합성됨)
-            val key = "${labelText()}|${System.identityHashCode(trafficBar)}|$carPx"
+            val key = "${labelText()}|${System.identityHashCode(trafficBar)}|${(trafficDone * 300).toInt()}|$carPx"
             if (key != overlayKey) {
                 overlayKey = key
                 if (settled) compose.redraw()
@@ -652,22 +659,27 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
             (wantZoom == null || abs(ln(camZoom!! / wantZoom)) < 0.01f)
     }
 
-    // ── 오른쪽 교통량 막대 (남은 경로, 아래 = 내 자리 · 위 = 목적지) ──
+    // ── 오른쪽 교통량 막대 (경로 전체, 아래 = 출발 · 위 = 목적지, 동그라미 = 내 자리) ──
     // 경로 위 지점(KNLocation)마다 교통 상태가 있음 → 남은 거리를 같은 간격으로 짚어 색칠. 5초마다·경로 바뀌면 바로
+    // 지나온 부분은 어둡게. 재탐색하면 SDK 새 경로가 지금 자리에서 시작 → 동그라미가 다시 아래로
     @Volatile private var trafficBar: List<Pair<Float, Int>>? = null
+    @Volatile private var trafficDone = 0f // 지나온 비율 (출발점부터 거리 / 경로 전체)
     private var trafficAt = 0L
     private var trafficRoute: KNRoute? = null
     private var overlayKey = ""
     private val BAR_W = 8f
     private val BAR_DOT = 11f // 아래 끝 내 자리 동그라미 반지름
     private val TRAFFIC_N = 60
+    private val TRAVELED = 0xFF4A4F57.toInt() // 지나온 부분 (정보 없음 회색보다 어둡게)
 
     private fun updateTraffic(loc: KNLocation?, remain: Int) {
         if (loc == null || remain <= 0) {
             trafficBar = null
             trafficRoute = null
+            trafficDone = 0f
             return
         }
+        trafficDone = loc.route?.totalDist?.takeIf { it > 0 }?.let { (loc.distFromS.toFloat() / it).coerceIn(0f, 1f) } ?: 0f
         val now = SystemClock.uptimeMillis()
         val newRoute = loc.route !== trafficRoute
         if (!newRoute && now - trafficAt < 5_000) return
@@ -690,19 +702,22 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
         val bottom = v.bottom - PANEL_MARGIN - BAR_DOT // 아래 내 자리 동그라미 자리
         val len = bottom - top
         if (len <= 0f) return
+        val done = trafficDone
+        val me = bottom - done * len // 내 자리
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         // 지도 위에서 보이게 어두운 테두리
         c.drawRoundRect(RectF(left - 3f, top - 3f, right + 3f, bottom + 3f), BAR_W, BAR_W, p.apply { color = 0xCC000000.toInt() })
+        c.drawRect(left, me, right, bottom, p.apply { color = TRAVELED })
         var from = 0f
         for ((end, color) in runs) {
-            c.drawRect(left, bottom - end * len, right, bottom - from * len, p.apply { this.color = color })
+            c.drawRect(left, me - end * (me - top), right, me - from * (me - top), p.apply { this.color = color })
             from = end
         }
-        // 위 끝 = 목적지 (흰 막대), 아래 끝 = 내 자리 (내 차 아이콘과 같은 흰 원·앰버 테두리)
+        // 위 끝 = 목적지 (흰 막대), 동그라미 = 내 자리 (내 차 아이콘과 같은 흰 원·앰버 테두리)
         c.drawRect(left - 3f, top - 3f, right + 3f, top + 3f, p.apply { color = Color.WHITE })
         val cx = (left + right) / 2
-        c.drawCircle(cx, bottom, BAR_DOT, p.apply { color = Color.WHITE })
-        c.drawCircle(cx, bottom, BAR_DOT, p.apply { color = MainActivity.ACCENT; style = Paint.Style.STROKE; strokeWidth = 4f })
+        c.drawCircle(cx, me, BAR_DOT, p.apply { color = Color.WHITE })
+        c.drawCircle(cx, me, BAR_DOT, p.apply { color = MainActivity.ACCENT; style = Paint.Style.STROKE; strokeWidth = 4f })
     }
 
     // ── 내 차 아래 글: 현위치 주소 ↔ 목적지 (안내 중일 때만 번갈아, 4초씩) ──

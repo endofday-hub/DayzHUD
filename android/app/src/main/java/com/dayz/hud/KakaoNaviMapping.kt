@@ -73,6 +73,16 @@ object KakaoNaviMapping {
         return if (shown.isEmpty()) null else shown[(tick % shown.size).toInt()]
     }
 
+    // 차 목록 제목을 한 줄로: 넘치면 말줄임 (AA 줄은 줄 수를 못 정하고 두 줄로 감쌈 — 0.1.13 실차).
+    // ponytail: 글자 폭 어림 (한글·기호 1, 영문·숫자·공백 0.55). 실차에서 "★ "+한글 10자가 한 줄 → 12. 차마다 폭이 다르면 max 조정
+    const val TITLE_MAX = 12f
+    fun oneLine(s: String, max: Float = TITLE_MAX): String {
+        fun w(c: Char) = if (c.code < 0x1100 || c == ' ') 0.55f else 1f
+        if (s.sumOf { w(it).toDouble() } <= max) return s
+        var used = 1f // 말줄임표 자리
+        return s.takeWhile { c -> (used + w(c) <= max).also { if (it) used += w(c) } }.trimEnd() + "…"
+    }
+
     // 노면 색깔 유도선: 차로마다 (KNLane_LaneInfo.colorType) → 그 차로의 안내 화살표 색. 유도선 깔린 차로만 (실차: 직진 4차로 중 1·2차로만 분홍).
     // 회전 하나에 붙은 색(KNDirection.laneColor)은 수 km 앞부터 오므로 (실차 4km) 차로 지점 이 거리 안에서만. 색 있는 차로가 없으면 null
     const val LANE_COLOR_RANGE = 500

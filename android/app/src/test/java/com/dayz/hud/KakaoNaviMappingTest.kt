@@ -100,6 +100,12 @@ class KakaoNaviMappingTest {
     }
 
     @Test
+    fun titleFitsOneLine() {
+        // 실차 0.1.13: "★ 예성라온팰리스오피스텔"이 두 줄 → 말줄임
+        assertEquals("★ 예성라온팰리스오피…", KakaoNaviMapping.oneLine("★ 예성라온팰리스오피스텔"))
+        assertEquals("★ 이웰메디파크 주차장", KakaoNaviMapping.oneLine("★ 이웰메디파크 주차장"))    }
+
+    @Test
     fun laneColorPerLaneOnlyNear() {
         // 실차 0.1.10: 좌회전 / 직진 4 (안내) / 우회전, 분홍 유도선은 직진 앞 두 차로만
         val pink = 0xFFFF5CA8.toInt()
