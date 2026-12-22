@@ -290,8 +290,10 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
                 val ok = t.laneAvailable.getOrElse(i) { 0 }
                 val r = RectF(i * cell + 10f, 8f, (i + 1) * cell - 10f, cell - 4f)
                 // 회색 먼저, 흰색을 위에
-                for (white in listOf(false, true)) for (d in CarManeuver.laneDirs(bits)) {
-                    if ((ok and d.bit != 0) == white) drawArrow(c, r, d.arrow, null, if (white) laneColors?.getOrNull(i) ?: Color.WHITE else 0xFF6E7380.toInt())
+                val dirs = CarManeuver.laneDirs(bits)
+                val withU = dirs.size > 1 && dirs.any { it.bit == 1 }
+                for (white in listOf(false, true)) for (d in dirs) {
+                    if ((ok and d.bit != 0) == white) drawArrow(c, r, d.arrow, null, if (white) laneColors?.getOrNull(i) ?: Color.WHITE else 0xFF6E7380.toInt(), withU)
                 }
                 if (i > 0) c.drawLine(i * cell.toFloat(), 6f, i * cell.toFloat(), cell - 6f, sep)
             }
@@ -461,7 +463,9 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
     private val FRAME_MS = 33L // 30fps
     private val ANIM_MS = 1_000L // 첫 구간 (그다음은 실제 위치 간격으로)
     // ponytail: 지도 회전 부드러움은 감으로 정함 — 길이 비스듬히 오래 남으면 줄이고, 지도가 출렁이면 늘림
-    private val CAM_TAU = 600f // ms. 지도 방향이 길 방향을 따라가는 시간 상수 (꼭짓점마다 꺾이는 걸 부드럽게)
+    // ms. 지도 방향이 길 방향을 따라가는 시간 상수. 600이면 좌회전·회전교차로에서 지도가 바로 돌아 방향을 놓침 (0.1.14 실차)
+    // → 천천히 돌고 그동안 내 차 화살표(ARROW_TAU)가 먼저 꺾여 도는 방향이 보임
+    private val CAM_TAU = 1_500f
     private val ARROW_TAU = 150f // ms. 내 차 화살표
     private val PANEL_MARGIN = 12f
     private val NEXT_GAP = 300 // m. 지금 회전 뒤 이 거리 안에 다음 회전이 있을 때만 카드 아래에 보임
@@ -512,6 +516,7 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
     private var heading: Float? = null // 내 차 자리의 길 방향 (북 0, 시계 방향)
     private var moving = true
     private val MOVING_KMH = 5
+    private val MIN_SEG = 3f // m. 이보다 짧은 마디는 방향 계산에서 뺌 (위치가 조금 튄 마디는 방향이 제멋대로)
     private var carAngle = 0f
     private var camBearing = 0f
     private var lastFrameAt = 0L
@@ -591,19 +596,26 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
                 FloatPoint(p.x.toFloat(), p.y.toFloat())
             }
         }
-        // 정차 중엔 위치가 제자리에서 앞뒤로 흔들려 길 방향이 뒤집힘 → 움직일 때만 방향을 바꿈 (안내 없으면 1초에 5m 이상)
-        moving = s?.tbt?.speed?.let { it >= MOVING_KMH } ?: (Math.hypot((pos.x - here.x).toDouble(), (pos.y - here.y).toDouble()) >= 5.0)
+        // 정차 중엔 위치가 제자리에서 앞뒤로 흔들려 길 방향이 뒤집힘 → 움직일 때만 옮기고 방향을 바꿈.
+        // GPS가 약하면 속도도 튀어서 (정차 중 방위 바뀜 — 0.1.14 실차) 실제로 1m 넘게 옮겨졌을 때만. 안내 없으면 1초에 5m 이상
+        val moved = Math.hypot((pos.x - here.x).toDouble(), (pos.y - here.y).toDouble())
+        moving = s?.tbt?.speed?.let { it >= MOVING_KMH && moved >= 1.0 } ?: (moved >= 5.0)
         val prev = lastLoc
-        // ponytail: polyIdx가 routePolylineWGS84 순번과 같다고 봄 (SDK 내부 점 배열을 그대로 풀어 놓은 것). 어긋나면 가장 가까운 꼭짓점 찾기로
-        val ahead = if (prev != null && loc != null && loc.polyIdx >= prev.polyIdx) {
-            routePts.subList((prev.polyIdx + 1).coerceAtMost(routePts.size), (loc.polyIdx + 1).coerceIn(0, routePts.size))
-        } else emptyList()
-        passed = if (s?.routes == null) emptyList() else passed + path.take(drawnUpto + 1) + here
-        path = listOf(here) + path.drop(drawnUpto + 1) + ahead + pos
-        drawnUpto = 0
-        passedLine?.let(m::removePolyline)
-        passedLine = gray(m, passed)
-        lastLoc = loc
+        // 경로 위 위치가 뒤로 가면(약한 GPS) 그 위치는 버림 → 지도가 좌우로 흔들리거나 방향이 뒤집히지 않게.
+        // 멈춘 동안도 그대로 두고 lastLoc도 안 바꿈 → 다시 움직이면 마지막 자리부터 경로를 따라 이어감
+        val back = loc != null && prev != null && loc.route === prev.route && loc.distFromS < prev.distFromS
+        if (moving && !back) {
+            // ponytail: polyIdx가 routePolylineWGS84 순번과 같다고 봄 (SDK 내부 점 배열을 그대로 풀어 놓은 것). 어긋나면 가장 가까운 꼭짓점 찾기로
+            val ahead = if (prev != null && loc != null && loc.polyIdx >= prev.polyIdx) {
+                routePts.subList((prev.polyIdx + 1).coerceAtMost(routePts.size), (loc.polyIdx + 1).coerceIn(0, routePts.size))
+            } else emptyList()
+            passed = if (s?.routes == null) emptyList() else passed + path.take(drawnUpto + 1) + here
+            path = listOf(here) + path.drop(drawnUpto + 1) + ahead + pos
+            drawnUpto = 0
+            passedLine?.let(m::removePolyline)
+            passedLine = gray(m, passed)
+            lastLoc = loc
+        }
         val now = SystemClock.uptimeMillis()
         // 다음 위치까지 걸릴 시간 ≈ 평균 간격(모의주행은 0.5초). 15% 길게 → 도착 전에 다음 위치가 와서 멈췄다 가는 끊김이 없음 (대신 실제보다 살짝 뒤)
         if (lastFollowAt != 0L) interval = interval * 0.7f + (now - lastFollowAt).coerceAtMost(3_000L) * 0.3f
@@ -632,7 +644,7 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
             tailLine?.let(m::removePolyline)
             tailLine = gray(m, path.take(upto + 1) + p)
         } else tailLine?.let(m::removePolyline).also { tailLine = null }
-        val h = CarPath.heading(xy, upto)
+        val h = CarPath.heading(xy, upto, MIN_SEG)
         if (h != null && heading == null) { camBearing = h; carAngle = h } // 처음엔 바로 맞춤
         if (h != null && moving) heading = h
         val want = heading ?: camBearing
@@ -972,7 +984,9 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
     }
 
     // ponytail: 화살표는 방향 각도 하나로 단순화 (유턴·도착·로터리만 따로). 차로 그림도 이걸로
-    private fun drawArrow(c: Canvas, r: RectF, type: Int, roundabout: Int?, color: Int) {
+    // withU = 차로 그림에서 유턴이 다른 방향과 한 칸에 있음: 유턴은 줄기 위쪽에서 갈라지는 작은 고리, 좌·우회전은 아래에서 갈라짐
+    // (큰 유턴 그림을 그대로 겹치면 좌회전 화살표와 엇갈려 보였음 — 0.1.14 실차)
+    private fun drawArrow(c: Canvas, r: RectF, type: Int, roundabout: Int?, color: Int, withU: Boolean = false) {
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.color = color; style = Paint.Style.STROKE; strokeWidth = r.width() * 0.12f
             strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
@@ -983,6 +997,16 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
             type == Maneuver.TYPE_DESTINATION || type == Maneuver.TYPE_DESTINATION_STRAIGHT -> {
                 c.drawCircle(cx, r.centerY(), r.width() * 0.3f, p)
                 c.drawCircle(cx, r.centerY(), r.width() * 0.08f, p.apply { style = Paint.Style.FILL })
+            }
+            type == Maneuver.TYPE_U_TURN_LEFT && withU -> {
+                val u = r.width() * 0.17f
+                val yc = r.top + r.height() * 0.18f + u
+                val end = yc + r.height() * 0.13f
+                c.drawPath(Path().apply {
+                    moveTo(cx, r.bottom); lineTo(cx, yc)
+                    arcTo(RectF(cx - 2 * u, yc - u, cx, yc + u), 0f, -180f); lineTo(cx - 2 * u, end)
+                }, p)
+                head(c, cx - 2 * u, end, 180.0, r.width(), p)
             }
             type == Maneuver.TYPE_U_TURN_LEFT -> {
                 val w = r.width() * 0.22f
@@ -1008,6 +1032,7 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
             }
             else -> {
                 val deg = CarManeuver.angle(type).toDouble() // 0 직진, 음수 왼쪽, 양수 오른쪽
+                val mid = if (withU && deg != 0.0) r.top + r.height() * 0.78f else mid
                 c.drawLine(cx, r.bottom, cx, mid, p)
                 val len = r.height() * 0.38f
                 val a = Math.toRadians(deg)
@@ -1154,11 +1179,11 @@ object CarPath {
     fun lerpAngle(a: Float, b: Float, f: Float): Float = (a + turn(a, b) * f + 360f) % 360f
 
     // pts[i]부터 앞쪽으로 길이가 있는 첫 마디의 방향 (북 0, 시계 방향; x 동·y 북 좌표). 없으면 뒤쪽 마디, 그것도 없으면 null
-    fun heading(pts: List<Pair<Float, Float>>, i: Int): Float? {
+    fun heading(pts: List<Pair<Float, Float>>, i: Int, min: Float = 0f): Float? {
         for (j in (i until pts.size - 1) + (i - 1 downTo 0)) {
             val dx = pts[j + 1].first - pts[j].first
             val dy = pts[j + 1].second - pts[j].second
-            if (dx != 0f || dy != 0f) return (Math.toDegrees(atan2(dx, dy).toDouble()).toFloat() + 360f) % 360f
+            if ((dx != 0f || dy != 0f) && dx * dx + dy * dy >= min * min) return (Math.toDegrees(atan2(dx, dy).toDouble()).toFloat() + 360f) % 360f
         }
         return null
     }

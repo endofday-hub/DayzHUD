@@ -29,6 +29,9 @@ class CarPathTest {
         assertEquals(90f, CarPath.heading(l, 0)!!, 0.01f) // x 동·y 북: (0,0)→(10,0)은 동쪽
         assertEquals(0f, CarPath.heading(l, 1)!!, 0.01f) // (10,0)→(10,10)은 북쪽
         assertEquals(0f, CarPath.heading(l + (10f to 10f), 2)!!, 0.01f) // 길이 0 마디면 뒤쪽 마디로
+        // 약한 GPS로 끝에 붙은 1m짜리 옆걸음 마디는 무시하고 앞 마디 방향 (북쪽)
+        assertEquals(0f, CarPath.heading(l + (11f to 10f), 2, 3f)!!, 0.01f)
+        assertEquals(null, CarPath.heading(listOf(0f to 0f, 1f to 1f), 0, 3f)) // 다 짧으면 모름 → 방향 그대로
     }
 
     @Test
