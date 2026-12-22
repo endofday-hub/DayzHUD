@@ -6,6 +6,9 @@ import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import com.kakaomobility.knsdk.KNLanguageType
@@ -99,6 +102,48 @@ object KakaoGuidance :
     var duck: Boolean
         get() = app?.getSharedPreferences("hud", Context.MODE_PRIVATE)?.getBoolean("voiceDuck", true) ?: true
         set(v) { app?.getSharedPreferences("hud", Context.MODE_PRIVATE)?.edit()?.putBoolean("voiceDuck", v)?.apply() }
+
+    // ── 안내 음성을 폰 TTS로 (카카오 음성 대신, 폰 메인 화면 설정) ──
+    // 그 건의 문장을 못 만들거나 TTS·한국어 음성이 준비 안 됐으면 카카오 음성 그대로 (무음 방지)
+    const val VOICE_TTS = "voiceTts"
+    private val ttsOn get() = prefs?.getBoolean(VOICE_TTS, false) ?: false
+    private var tts: TextToSpeech? = null
+    @Volatile private var ttsReady = false
+    private var ttsWaiting: String? = null // 준비되면 읽을 문장 (시험 듣기)
+
+    fun prepareTts() {
+        val a = app ?: return
+        if (tts != null) return
+        tts = TextToSpeech(a) { st ->
+            val t = tts ?: return@TextToSpeech
+            ttsReady = st == TextToSpeech.SUCCESS && t.setLanguage(java.util.Locale.KOREAN) >= TextToSpeech.LANG_AVAILABLE
+            t.setAudioAttributes(NAV_AUDIO)
+            t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String?) {}
+                override fun onDone(id: String?) { audio()?.abandonAudioFocusRequest(focus) }
+                @Deprecated("API 21 이전 콜백", ReplaceWith("")) override fun onError(id: String?) { audio()?.abandonAudioFocusRequest(focus) }
+            })
+            log("폰 TTS ${if (ttsReady) "준비됨" else "못 씀 (한국어 음성 없음)"} · ${t.defaultEngine}")
+            ttsWaiting?.let { ttsWaiting = null; if (ttsReady) speak(it) }
+        }
+    }
+
+    // 시험 듣기: 준비 전이면 준비되는 대로. 한국어 음성이 없으면 false로 알림
+    fun speakTest(result: (Boolean) -> Unit) {
+        val text = "300미터 앞 좌회전입니다. 500미터 앞 과속 단속카메라, 제한속도 60킬로미터입니다"
+        if (ttsReady) { speak(text); return result(true) }
+        ttsWaiting = text
+        prepareTts()
+        main.postDelayed({ result(ttsReady) }, 1_500)
+    }
+
+    // ponytail: 새 안내가 오면 읽던 것을 끊고 바로 (QUEUE_FLUSH). SDK가 언제 말할지 이미 정해 주므로 우선순위 큐·쿨다운은 안 둠.
+    // 실주행에서 중요한 안내가 끊기면 그때 우선순위 추가
+    private fun speak(text: String) {
+        val t = tts ?: return
+        if (duck || audio()?.isMusicActive != true) audio()?.requestAudioFocus(focus)
+        t.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume) }, "dayz")
+    }
 
     // 목적지를 고르면 경로 선택 화면부터 (끄면 바로 안내, 지금 고른 경로 종류로). 폰 메인 화면 설정
     const val ROUTE_PICK = "routePick"
@@ -327,6 +372,7 @@ object KakaoGuidance :
         g.useBackgroundUpdate = true // 폰 화면이 꺼져도 (AA 연결 중) 계속
         guidance = g
         applyFreq()
+        if (ttsOn) prepareTts()
         return g
     }
 
@@ -504,10 +550,16 @@ object KakaoGuidance :
     override fun guidanceDidUpdateSafetyGuide(g: KNGuidance, s: KNGuide_Safety?) { view?.guidanceDidUpdateSafetyGuide(g, s) }
     override fun guidanceDidUpdateAroundSafeties(g: KNGuidance, s: List<KNSafety>?) { view?.guidanceDidUpdateAroundSafeties(g, s) }
 
-    // 폰 화면이 없으면 SDK가 알아서 음성 안내
+    // 폰 화면이 없으면 SDK가 알아서 음성 안내. 폰 TTS가 켜져 있으면 문장을 만들 수 있는 건만 TTS로 읽고 그 건의 카카오 음성은 끔
     override fun shouldPlayVoiceGuide(g: KNGuidance, v: KNGuide_Voice, data: MutableList<ByteArray>): Boolean {
         val play = view?.shouldPlayVoiceGuide(g, v, data) ?: true
         v.setVolume(volume)
+        val s = state
+        val text = if (play && ttsOn && ttsReady) KakaoNaviMapping.voiceText(v.voiceCode.name, v.voiceDist.name, s?.tbt, s?.rg) else null
+        // 실주행 로그로 어떤 음성이 언제 오는지·문장이 맞는지 확인 (guideObj 종류는 다음 단계 문장 재료)
+        log("음성 ${v.voiceCode.name.removePrefix("KNVoiceCode_")} ${v.voiceDist.name.removePrefix("KNVoiceDist_")} " +
+            "${v.guideObj?.javaClass?.simpleName} → ${text ?: if (play) "카카오" else "안 냄"}")
+        if (text != null) { speak(text); return false }
         return play
     }
 

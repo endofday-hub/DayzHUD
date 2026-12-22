@@ -131,6 +131,20 @@ class MainActivity : Activity() {
                     prefs.edit().putBoolean(KakaoGuidance.MINIMAL, it).apply()
                     KakaoGuidance.applyFreq() // 안내 중이면 바로
                 },
+                // 안내 음성을 폰 TTS로: 엔진·목소리·속도는 안드로이드 TTS 설정 그대로 (삼성·구글 한국어 남녀 음성)
+                toggle("안내 음성을 폰 TTS로 (회전·카메라·경로 이탈·도착)", prefs.getBoolean(KakaoGuidance.VOICE_TTS, false)) {
+                    prefs.edit().putBoolean(KakaoGuidance.VOICE_TTS, it).apply()
+                    if (it) KakaoGuidance.prepareTts()
+                },
+                row(
+                    outlineButton("TTS 시험 듣기") {
+                        KakaoGuidance.speakTest { ok -> if (!ok) toast("한국어 TTS 음성이 없어요. TTS 음성 설정에서 받아 주세요") }
+                    },
+                    outlineButton("TTS 음성 설정") {
+                        runCatching { startActivity(Intent("com.android.settings.TTS_SETTINGS")) }
+                            .onFailure { startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)) }
+                    },
+                ),
                 field("앱 실행 시 자동 실행", segments(NAV_APPS.map { it.first }, NAV_APPS.indexOf(navApp(prefs))) {
                     prefs.edit().putInt("navApp", it).apply()
                 }),

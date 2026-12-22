@@ -73,6 +73,62 @@ object KakaoNaviMapping {
         return if (shown.isEmpty()) null else shown[(tick % shown.size).toInt()]
     }
 
+    // ── 폰 TTS 안내 문장 (카카오 음성 대신). null = 그 건은 카카오 음성 그대로 ──
+    // SDK 음성 이벤트는 종류(KNVoiceCode)·거리 단계(KNVoiceDist)뿐 → 회전·카메라 내용은 같은 시점 안내 상태(Tbt, rg)에서
+    private fun turnWords(rg: Int): String? = when (rg) {
+        1 -> "좌회전"; 2 -> "우회전"; 3 -> "유턴"
+        5, 48 -> "왼쪽 방향"; 6, 49 -> "오른쪽 방향"
+        7, 42 -> "출구로 직진"; 8, 43 -> "왼쪽 출구"; 9, 44 -> "오른쪽 출구"
+        10, 45 -> "진입로로 직진"; 11, 46 -> "왼쪽 진입로"; 12, 47 -> "오른쪽 진입로"
+        14 -> "고가도로 진입"; 15 -> "지하차도 진입"
+        in 18..29 -> "${rg - 17}시 방향"
+        in 30..41 -> "로터리에서 ${rg - 29}시 방향"
+        in 70..81 -> "회전교차로에서 ${rg - 69}시 방향"
+        84 -> "톨게이트"; 85 -> "하이패스 차로"
+        1000 -> "경유지"
+        else -> null // 직진·모르는 코드
+    }
+
+    // TMAP nSdiType(Tbt.safeCode) → 읽을 이름. 표에 없으면 카카오 음성
+    private val SAFETY_WORDS = mapOf(
+        0 to "신호 과속 단속카메라", 1 to "과속 단속카메라", 2 to "구간단속 시작", 3 to "구간단속 끝", 4 to "구간단속 구간",
+        6 to "신호위반 단속카메라", 7 to "이동식 단속 구간", 8 to "과속 단속카메라", 9 to "버스전용차로 단속카메라",
+        11 to "갓길 단속카메라", 12 to "끼어들기 단속카메라", 19 to "철길 건널목", 20 to "어린이 보호구역", 22 to "과속방지턱",
+    )
+
+    // 읽는 거리: 1km 안은 50m 단위, 넘으면 0.1km 단위 ("300미터", "1.2킬로미터")
+    fun spokenDistance(m: Int): String {
+        if (m < 950) return "${((m + 25) / 50 * 50).coerceAtLeast(50)}미터"
+        val d = (m + 50) / 100 // 0.1km 단위
+        return (if (d % 10 == 0) "${d / 10}" else "${d / 10}.${d % 10}") + "킬로미터"
+    }
+
+    fun voiceText(code: String, dist: String, t: Tbt?, rg: Int?): String? {
+        val near = dist.endsWith("Near") || dist.endsWith("AtPos")
+        return when (code.removePrefix("KNVoiceCode_")) {
+            "Turn" -> {
+                if (t == null || rg == null) return null
+                if (rg == 101) return if (dist.endsWith("AtPos")) "목적지에 도착했습니다" else "${spokenDistance(t.turnDistance)} 앞 목적지입니다"
+                val w = turnWords(rg) ?: return null
+                when {
+                    near || t.turnDistance <= 0 -> "잠시 후 ${w}입니다"
+                    dist.endsWith("Far") && t.turnName.isNotBlank() -> "${spokenDistance(t.turnDistance)} 앞, ${t.turnName} 방면 ${w}입니다"
+                    else -> "${spokenDistance(t.turnDistance)} 앞 ${w}입니다"
+                }
+            }
+            "Safety" -> {
+                if (t == null || !t.safe) return null
+                val w = SAFETY_WORDS[t.safeCode] ?: return null
+                val limit = if (t.safeSpeedLimit > 0) ", 제한속도 ${t.safeSpeedLimit}킬로미터입니다" else "입니다"
+                "${spokenDistance(t.safeDistance)} 앞 $w$limit"
+            }
+            "OutOfRoute" -> "경로를 벗어났습니다. 다시 탐색합니다"
+            "RouteChanged" -> "새 경로로 안내합니다"
+            "EndGuide" -> "목적지에 도착했습니다. 안내를 마칩니다"
+            else -> null
+        }
+    }
+
     // 차 목록 제목을 한 줄로: 넘치면 말줄임 (AA 줄은 줄 수를 못 정하고 두 줄로 감쌈 — 0.1.13 실차).
     // ponytail: 글자 폭 어림 (한글·기호 1, 영문·숫자·공백 0.55). 실차에서 "★ "+한글 10자가 한 줄 → 12. 차마다 폭이 다르면 max 조정
     const val TITLE_MAX = 12f

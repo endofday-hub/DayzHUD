@@ -100,6 +100,25 @@ class KakaoNaviMappingTest {
     }
 
     @Test
+    fun ttsSentences() {
+        assertEquals("300미터", KakaoNaviMapping.spokenDistance(287))
+        assertEquals("50미터", KakaoNaviMapping.spokenDistance(10))
+        assertEquals("1킬로미터", KakaoNaviMapping.spokenDistance(960))
+        assertEquals("1.2킬로미터", KakaoNaviMapping.spokenDistance(1_234))
+        val turn = Tbt(turnDistance = 1_020, turnName = "강남대로")
+        assertEquals("1킬로미터 앞, 강남대로 방면 우회전입니다", KakaoNaviMapping.voiceText("KNVoiceCode_Turn", "KNVoiceDist_Far", turn, 2))
+        assertEquals("1킬로미터 앞 우회전입니다", KakaoNaviMapping.voiceText("KNVoiceCode_Turn", "KNVoiceDist_Middle", turn, 2))
+        assertEquals("잠시 후 회전교차로에서 3시 방향입니다", KakaoNaviMapping.voiceText("KNVoiceCode_Turn", "KNVoiceDist_Near", turn, 72))
+        assertEquals("목적지에 도착했습니다", KakaoNaviMapping.voiceText("KNVoiceCode_Turn", "KNVoiceDist_AtPos", turn, 101))
+        assertEquals(null, KakaoNaviMapping.voiceText("KNVoiceCode_Turn", "KNVoiceDist_Far", turn, 0)) // 직진 → 카카오 음성
+        val cam = Tbt(safe = true, safeCode = 1, safeDistance = 310, safeSpeedLimit = 60)
+        assertEquals("300미터 앞 과속 단속카메라, 제한속도 60킬로미터입니다", KakaoNaviMapping.voiceText("KNVoiceCode_Safety", "KNVoiceDist_Middle", cam, 0))
+        assertEquals(null, KakaoNaviMapping.voiceText("KNVoiceCode_Safety", "KNVoiceDist_Middle", cam.copy(safeCode = 99), 0))
+        assertEquals("경로를 벗어났습니다. 다시 탐색합니다", KakaoNaviMapping.voiceText("KNVoiceCode_OutOfRoute", "KNVoiceDist_None", null, null))
+        assertEquals(null, KakaoNaviMapping.voiceText("KNVoiceCode_SchoolZone", "KNVoiceDist_Near", cam, 0))
+    }
+
+    @Test
     fun titleFitsOneLine() {
         // 실차 0.1.13: "★ 예성라온팰리스오피스텔"이 두 줄 → 말줄임
         assertEquals("★ 예성라온팰리스오피…", KakaoNaviMapping.oneLine("★ 예성라온팰리스오피스텔"))
