@@ -35,6 +35,14 @@ class CarPathTest {
     }
 
     @Test
+    fun firstFixAlwaysPlaced() {
+        assertEquals(true, CarPath.takesFix(placed = false, moving = false, back = false)) // 처음엔 멈춰 있어도 그림
+        assertEquals(false, CarPath.takesFix(placed = true, moving = false, back = false)) // 정차 중 흔들림은 무시
+        assertEquals(false, CarPath.takesFix(placed = true, moving = true, back = true)) // 뒤로 튐 무시
+        assertEquals(true, CarPath.takesFix(placed = true, moving = true, back = false))
+    }
+
+    @Test
     fun zoomFollowsSpeed() {
         assertEquals(1f, CarPath.speedZoom(0), 0.001f)
         assertEquals(1f, CarPath.speedZoom(30), 0.001f)

@@ -242,13 +242,17 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
         val t = s.tbt
         // 다음 회전까지 시간은 SDK가 안 줌 → 남은 시간을 거리 비율로 나눠 추정
         val stepSec = if (t.totalDistance > 0) t.totalTime * t.turnDistance / t.totalDistance else 0L
-        nav.updateTrip(
-            Trip.Builder()
-                .addStep(step(s.rg, t.turnName, t, s.laneColors), estimate(t.turnDistance, stepSec))
-                .addDestination(Destination.Builder().setName(s.destination).build(), estimate(t))
-                .setCurrentRoad(s.tbt.turnName)
-                .build(),
-        )
+        // AA 내비 칸의 ✕: 라이브러리는 그 자리에서 '안내 안 함'이 되고 onStopNavigation은 메인 스레드에 나중에 옴.
+        // 그 사이 위치 갱신이 updateTrip을 부르면 IllegalStateException으로 앱이 죽음 (0.1.16 DHU) → 그 사이는 건너뜀
+        runCatching {
+            nav.updateTrip(
+                Trip.Builder()
+                    .addStep(step(s.rg, t.turnName, t, s.laneColors), estimate(t.turnDistance, stepSec))
+                    .addDestination(Destination.Builder().setName(s.destination).build(), estimate(t))
+                    .setCurrentRoad(s.tbt.turnName)
+                    .build(),
+            )
+        }.onFailure { HudService.log("차량 안내 갱신 건너뜀: ${it.message}") }
     }
 
     // 안내 끝: navigationEnded만 하면 AA가 마지막 목적지 칸("20m · 목적지")을 오른쪽 위에 계속 띄우고
@@ -405,8 +409,10 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
                 listOf(CARD_LEFT, top, v.left - CARD_LEFT - PANEL_MARGIN, v.bottom - ETA_H - PANEL_MARGIN - top)
             } else listOf(v.left + PANEL_MARGIN, v.top + PANEL_MARGIN, v.width() / 2f - PANEL_MARGIN * 2, v.height() * 0.6f)
             val s = minOf(1f, w / b.width, h / b.height).coerceAtLeast(0.5f)
+            // 전체 화면은 회전 카드 오른쪽 끝(보이는 영역 왼쪽)에 맞춤: 회전 카드 왼쪽에 버튼 줄이 있는 화면(DHU)에서도 버튼을 안 가림
+            val left = if (v.left > surfaceSize.first * 0.3f) x + w - b.width * s else x
             canvas.save()
-            canvas.translate(x, y)
+            canvas.translate(left, y)
             canvas.scale(s, s)
             canvas.drawBitmap(b, 0f, 0f, carPaint)
             canvas.restore()
@@ -604,7 +610,7 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
         // 경로 위 위치가 뒤로 가면(약한 GPS) 그 위치는 버림 → 지도가 좌우로 흔들리거나 방향이 뒤집히지 않게.
         // 멈춘 동안도 그대로 두고 lastLoc도 안 바꿈 → 다시 움직이면 마지막 자리부터 경로를 따라 이어감
         val back = loc != null && prev != null && loc.route === prev.route && loc.distFromS < prev.distFromS
-        if (moving && !back) {
+        if (CarPath.takesFix(drawn != null, moving, back)) {
             // ponytail: polyIdx가 routePolylineWGS84 순번과 같다고 봄 (SDK 내부 점 배열을 그대로 풀어 놓은 것). 어긋나면 가장 가까운 꼭짓점 찾기로
             val ahead = if (prev != null && loc != null && loc.polyIdx >= prev.polyIdx) {
                 routePts.subList((prev.polyIdx + 1).coerceAtMost(routePts.size), (loc.polyIdx + 1).coerceIn(0, routePts.size))
@@ -1187,6 +1193,10 @@ object CarPath {
         }
         return null
     }
+
+    // 새 위치로 옮길지: 아직 한 번도 안 그렸으면 무조건 (안 그러면 '움직임 = 그린 자리와의 거리'가 늘 0이라
+    // 영영 안 옮겨져 지도·내 차가 안 나옴 — 0.1.15 DHU). 그다음엔 움직일 때만, 경로 위에서 뒤로 튄 위치는 버림
+    fun takesFix(placed: Boolean, moving: Boolean, back: Boolean) = !placed || (moving && !back)
 
     // a에서 b로 가장 짧게 도는 각 (-180~180, +는 시계 방향)
     fun turn(a: Float, b: Float): Float = ((b - a) % 360f + 540f) % 360f - 180f
