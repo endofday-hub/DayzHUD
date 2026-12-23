@@ -610,7 +610,8 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
         // 경로 위 위치가 뒤로 가면(약한 GPS) 그 위치는 버림 → 지도가 좌우로 흔들리거나 방향이 뒤집히지 않게.
         // 멈춘 동안도 그대로 두고 lastLoc도 안 바꿈 → 다시 움직이면 마지막 자리부터 경로를 따라 이어감
         val back = loc != null && prev != null && loc.route === prev.route && loc.distFromS < prev.distFromS
-        if (CarPath.takesFix(drawn != null, moving, back)) {
+        val takes = CarPath.takesFix(drawn != null, moving, back)
+        if (takes) {
             // ponytail: polyIdx가 routePolylineWGS84 순번과 같다고 봄 (SDK 내부 점 배열을 그대로 풀어 놓은 것). 어긋나면 가장 가까운 꼭짓점 찾기로
             val ahead = if (prev != null && loc != null && loc.polyIdx >= prev.polyIdx) {
                 routePts.subList((prev.polyIdx + 1).coerceAtMost(routePts.size), (loc.polyIdx + 1).coerceIn(0, routePts.size))
@@ -627,8 +628,12 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
         if (lastFollowAt != 0L) interval = interval * 0.7f + (now - lastFollowAt).coerceAtMost(3_000L) * 0.3f
         animMs = (interval * 1.15f).toLong().coerceIn(300L, 2_000L)
         lastFollowAt = now
-        startedAt = now
-        settled = false
+        // 버린 위치면 구간을 다시 시작하지 않음 — 다시 시작하면 내 차가 지난 구간 처음으로 튀었다 다시 옴 (0.1.17 실차 '뚝뚝' 끊김:
+        // 정차·서행·약한 GPS로 위치를 버릴 때마다). 그동안은 하던 구간 끝까지 가서 섬
+        if (takes) {
+            startedAt = now
+            settled = false
+        }
         updateCard(m, s)
         fuelStations(pos)
         if (++ticks % 10 == 1) HudService.log("차량 지도 zoom=${m.zoom} 구간=${animMs}ms 차 화면=${drawn?.let(m::katecToScreen)?.let { "${it.x},${it.y}" }} anchor=${anchor().let { "${it.x * surfaceSize.first},${it.y * surfaceSize.second}" }} bearing=${m.bearing}/$camBearing 길=$heading 회색=${passed.size}점/${passedLine != null}")
