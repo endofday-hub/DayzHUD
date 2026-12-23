@@ -62,6 +62,7 @@ object KakaoGuidance :
         val pos: FloatPoint, val angle: Float, val location: KNLocation?, val routes: List<KNRoute>?,
         val event: RoadEvent?, val highway: List<Highway>,
         val laneColors: List<Int?>? = null, // 차로마다 노면 유도선 색 (차로 그림 안내 화살표), 차로 지점 가까이에서만
+        val busLane: Pair<Int, Int>? = null, // 앞쪽 버스전용차로 구간 (시작까지, 끝까지 m). 구간 안이면 시작까지 0
     )
 
     class RoadEvent(val title: String, val distance: Int, val icon: Bitmap?)
@@ -219,6 +220,7 @@ object KakaoGuidance :
     private var lastRoute = ""
     private var lastEvent: String? = null
     private var lastHighway = ""
+    private var lastBusLane: String? = null
     private var inSection = false
     // 고른 경로 종류 (재탐색·SDK 자동 재탐색도 이걸로). 경로 선택에서 바뀜
     private var priority = KNRoutePriority.KNRoutePriority_Recommand
@@ -541,11 +543,19 @@ object KakaoGuidance :
         val hwLog = highway.joinToString { "${it.kind} ${it.name}" }
         if (hwLog != lastHighway && hwLog.isNotEmpty()) log("카카오 고속도로: $hwLog")
         lastHighway = hwLog
+        // 버스전용차로 구간 (차로 정보의 버스 차로는 교차로 차로 지점에서만 옴 — 0.1.17 실차: 구간을 달려도 표시 없음).
+        // 경로 위 출발점부터 거리로 앞/안 판단. 시간제 여부(usable)는 로그로 먼저 확인
+        val bus = g.routeGuide?.busLane?.takeIf { !safeMode && here != null }
+        val busLane = bus?.let { (it.fromLocation.distFromS - here!!.distFromS) to (it.toLocation.distFromS - here.distFromS) }
+            ?.takeIf { (from, to) -> to > 0 && from <= EVENT_RANGE }?.let { (from, to) -> from.coerceAtLeast(0) to to }
+        val busLog = bus?.let { "${it.description()} usable=${it.usable}" }
+        if (busLog != lastBusLane && busLog != null) log("카카오 버스전용차로: $busLog")
+        lastBusLane = busLog
         // 지도엔 GPS가 아니라 경로 위 위치 — 그래야 내 차가 경로선에 딱 붙고 지나온 경로 지우기와 맞는다
         val at = here?.pos?.let { FloatPoint(it.x.toFloat(), it.y.toFloat()) } ?: FloatPoint(gps.pos.x.toFloat(), gps.pos.y.toFloat())
         state = State(
             tbt, guide.rg, next?.rgCode?.value, destination,
-            at, gps.angle.toFloat(), here, if (safeMode) null else g.routesOnGuide, event, highway, laneColors,
+            at, gps.angle.toFloat(), here, if (safeMode) null else g.routesOnGuide, event, highway, laneColors, busLane,
         )
         listeners.forEach { it() }
     }

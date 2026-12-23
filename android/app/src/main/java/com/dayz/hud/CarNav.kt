@@ -293,6 +293,8 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
             t.laneTurnInfo.forEachIndexed { i, bits ->
                 val ok = t.laneAvailable.getOrElse(i) { 0 }
                 val r = RectF(i * cell + 10f, 8f, (i + 1) * cell - 10f, cell - 4f)
+                // 버스전용 차로(laneEtc 64)는 파란 바탕
+                if (t.laneEtc.getOrElse(i) { 0 } and 64 != 0) c.drawRoundRect(RectF(i * cell + 4f, 4f, (i + 1) * cell - 4f, cell - 2f), 8f, 8f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC1E63C8.toInt() })
                 // 회색 먼저, 흰색을 위에
                 val dirs = CarManeuver.laneDirs(bits)
                 val withU = dirs.size > 1 && dirs.any { it.bit == 1 }
@@ -813,15 +815,15 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
         val t = s.tbt.takeIf { it.safe }
         val ev = s.event
         val hw = s.highway.joinToString { "${it.kind}${it.name}${it.distance / 100}${it.note}" }
-        val key = listOf(s.tbt.speed, t?.safeCode, t?.safeSpeedLimit, t?.safeDistance?.div(10), t?.block, t?.blockSpeed, t?.blockDistance?.div(100), ev?.title, ev?.distance?.div(10), hw).joinToString("|")
+        val key = listOf(s.tbt.speed, t?.safeCode, t?.safeSpeedLimit, t?.safeDistance?.div(10), t?.block, t?.blockSpeed, t?.blockDistance?.div(100), ev?.title, ev?.distance?.div(10), hw, s.busLane?.let { (a, b) -> "${a / 10}/${b / 100}" }).joinToString("|")
         if (key == cardKey) return
-        panelOverlay = panelBitmap(s.tbt.speed, t, ev)
+        panelOverlay = panelBitmap(s.tbt.speed, t, ev, s.busLane)
         hwOverlay = s.highway.takeIf { it.isNotEmpty() }?.let(::highwayBitmap)
         cardKey = key
     }
 
     // 오른쪽 위에 붙는 정보판, 바탕 없음: 오른쪽 열에 속도 → 그 아래 제한속도 표지 → 글줄(오른쪽 맞춤)
-    private fun panelBitmap(speed: Int, t: Tbt?, ev: KakaoGuidance.RoadEvent?): Bitmap {
+    private fun panelBitmap(speed: Int, t: Tbt?, ev: KakaoGuidance.RoadEvent?, bus: Pair<Int, Int>? = null): Bitmap {
         val limit = t?.safeSpeedLimit ?: 0
         val lines = buildList {
             // 구간단속 중이면 "구간 단속중"이 대신하므로 "구간단속 중 n km" 줄은 뺌
@@ -831,6 +833,8 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
                 // 평균이 제한속도를 넘으면 빨강
                 if (t.blockSpeed > 0) add("평균 ${t.blockSpeed}km/h" to if (limit > 0 && t.blockSpeed > limit) 0xFFFF5252.toInt() else 0xFF69F0AE.toInt())
             }
+            // 버스전용차로: 앞이면 시작까지, 구간 안이면 끝까지 (파랑 = 노면 버스차로 색)
+            if (bus != null) add((if (bus.first > 0) "버스전용차로 ${meters(bus.first)}" else "버스전용차로 · 남은 ${meters(bus.second)}") to 0xFF64B5F6.toInt())
             if (ev != null) add("${ev.title} ${meters(ev.distance)}" to 0xFFFF8A65.toInt())
         }
         val w = PANEL_W
