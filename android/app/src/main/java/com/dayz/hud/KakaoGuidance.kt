@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaPlayer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.os.Bundle
@@ -130,6 +131,8 @@ object KakaoGuidance :
 
     // 시험 듣기: 준비 전이면 준비되는 대로. 한국어 음성이 없으면 false로 알림
     fun speakTest(result: (Boolean) -> Unit) {
+        packFiles(listOf("300미터 앞", "좌회전입니다", "500미터 앞", "과속 단속카메라,", "제한속도 60킬로미터입니다"))
+            ?.let { if (play(it)) return result(true) }
         val text = "300미터 앞 좌회전입니다. 500미터 앞 과속 단속카메라, 제한속도 60킬로미터입니다"
         if (ttsReady) { speak(text); return result(true) }
         ttsWaiting = text
@@ -141,8 +144,42 @@ object KakaoGuidance :
     // 실주행에서 중요한 안내가 끊기면 그때 우선순위 추가
     private fun speak(text: String) {
         val t = tts ?: return
+        stopClips()
         if (duck || audio()?.isMusicActive != true) audio()?.requestAudioFocus(focus)
         t.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume) }, "dayz")
+    }
+
+    // ── 음성 팩 (외부에서 만든 조각 녹음, VoicePack) ──
+    // 고른 팩에 조각이 다 있으면 파일 목록, 아니면 null (→ 폰 TTS)
+    private fun packFiles(parts: List<String>): List<java.io.File>? {
+        val a = app ?: return null
+        val name = prefs?.getString(VoicePack.PREF, null) ?: return null
+        return VoicePack.files(a, name, parts)
+    }
+
+    // 조각을 끊김 없이 이어 틂 (setNextMediaPlayer). 조각 사이 숨은 파일 앞뒤 무음으로. 새 안내가 오면 끊고 바로
+    @Volatile private var clips: List<MediaPlayer> = emptyList()
+    private fun stopClips() {
+        val c = clips
+        clips = emptyList()
+        c.forEach { runCatching { it.release() } }
+    }
+
+    private fun play(files: List<java.io.File>): Boolean {
+        stopClips()
+        tts?.stop()
+        val ps = mutableListOf<MediaPlayer>()
+        clips = ps
+        return runCatching {
+            files.forEach { f ->
+                ps += MediaPlayer()
+                ps.last().apply { setAudioAttributes(NAV_AUDIO); setDataSource(f.path); setVolume(volume, volume); prepare() }
+            }
+            ps.zipWithNext { a, b -> a.setNextMediaPlayer(b) }
+            ps.last().setOnCompletionListener { if (clips === ps) { stopClips(); audio()?.abandonAudioFocusRequest(focus) } }
+            if (duck || audio()?.isMusicActive != true) audio()?.requestAudioFocus(focus)
+            ps.first().start()
+        }.onFailure { stopClips(); log("음성 팩 재생 실패: ${it.message}") }.isSuccess
     }
 
     // 목적지를 고르면 경로 선택 화면부터 (끄면 바로 안내, 지금 고른 경로 종류로). 폰 메인 화면 설정
@@ -555,12 +592,19 @@ object KakaoGuidance :
         val play = view?.shouldPlayVoiceGuide(g, v, data) ?: true
         v.setVolume(volume)
         val s = state
-        val text = if (play && ttsOn && ttsReady) KakaoNaviMapping.voiceText(v.voiceCode.name, v.voiceDist.name, s?.tbt, s?.rg) else null
+        val parts = if (play && ttsOn) KakaoNaviMapping.voiceParts(v.voiceCode.name, v.voiceDist.name, s?.tbt, s?.rg) else null
+        val text = parts?.joinToString(" ")
+        // 팩에 조각이 다 있으면 팩, 아니면 문장 전체를 폰 TTS (중간에 목소리가 안 바뀌게), 둘 다 안 되면 카카오
+        val how = when {
+            parts == null -> null
+            packFiles(parts)?.let(::play) == true -> "팩"
+            ttsReady -> { speak(text!!); "TTS" }
+            else -> null
+        }
         // 실주행 로그로 어떤 음성이 언제 오는지·문장이 맞는지 확인 (guideObj 종류는 다음 단계 문장 재료)
         log("음성 ${v.voiceCode.name.removePrefix("KNVoiceCode_")} ${v.voiceDist.name.removePrefix("KNVoiceDist_")} " +
-            "${v.guideObj?.javaClass?.simpleName} → ${text ?: if (play) "카카오" else "안 냄"}")
-        if (text != null) { speak(text); return false }
-        return play
+            "${v.guideObj?.javaClass?.simpleName} → ${if (how != null) "$how $text" else if (play) "카카오" else "안 냄"}")
+        return if (how != null) false else play
     }
 
     override fun willPlayVoiceGuide(g: KNGuidance, v: KNGuide_Voice) {

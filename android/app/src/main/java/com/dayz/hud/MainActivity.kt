@@ -2,6 +2,7 @@ package com.dayz.hud
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -20,6 +21,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.InputType
 import android.util.Base64
@@ -51,6 +53,7 @@ class MainActivity : Activity() {
     private lateinit var dumpInfo: TextView
     private lateinit var logView: TextView
     private lateinit var tbtInput: EditText
+    private lateinit var packBtn: TextView
     private val main = Handler(Looper.getMainLooper())
     private val prefs by lazy { getSharedPreferences("hud", MODE_PRIVATE) }
     private var hud = HudSettings()
@@ -132,12 +135,21 @@ class MainActivity : Activity() {
                     KakaoGuidance.applyFreq() // 안내 중이면 바로
                 },
                 // 안내 음성을 폰 TTS로: 엔진·목소리·속도는 안드로이드 TTS 설정 그대로 (삼성·구글 한국어 남녀 음성)
-                toggle("안내 음성을 폰 TTS로 (회전·카메라·경로 이탈·도착)", prefs.getBoolean(KakaoGuidance.VOICE_TTS, false)) {
+                toggle("안내 음성을 폰 TTS·음성 팩으로 (회전·카메라·경로 이탈·도착)", prefs.getBoolean(KakaoGuidance.VOICE_TTS, false)) {
                     prefs.edit().putBoolean(KakaoGuidance.VOICE_TTS, it).apply()
                     if (it) KakaoGuidance.prepareTts()
                 },
+                // 음성 팩: PC에서 만든 조각 녹음 zip (docs/voice-pack). 팩에 없는 문장은 폰 TTS
                 row(
-                    outlineButton("TTS 시험 듣기") {
+                    outlineButton("음성 팩 가져오기") {
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                            .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")), PICK_PACK)
+                    },
+                    outlineButton("") { choosePack() }.also { packBtn = it; showPack() },
+                ),
+                row(
+                    outlineButton("시험 듣기") {
                         KakaoGuidance.speakTest { ok -> if (!ok) toast("한국어 TTS 음성이 없어요. TTS 음성 설정에서 받아 주세요") }
                     },
                     outlineButton("TTS 음성 설정") {
@@ -594,6 +606,44 @@ class MainActivity : Activity() {
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
 
+    // ── 음성 팩 고르기·가져오기 ──
+    private fun showPack() { packBtn.text = "음성: ${prefs.getString(VoicePack.PREF, null) ?: "폰 TTS"}" }
+
+    private fun choosePack() {
+        val names = VoicePack.names(this)
+        val cur = prefs.getString(VoicePack.PREF, null)
+        AlertDialog.Builder(this).setTitle("안내 음성")
+            .setSingleChoiceItems((listOf("폰 TTS") + names).toTypedArray(), names.indexOf(cur) + 1) { d, i ->
+                prefs.edit().apply { if (i == 0) remove(VoicePack.PREF) else putString(VoicePack.PREF, names[i - 1]) }.apply()
+                showPack(); d.dismiss()
+            }
+            .apply {
+                if (cur != null) setNeutralButton("'$cur' 지우기") { _, _ ->
+                    VoicePack.delete(this@MainActivity, cur); prefs.edit().remove(VoicePack.PREF).apply(); showPack()
+                }
+            }
+            .setNegativeButton("닫기", null).show()
+    }
+
+    @Deprecated("startActivityForResult 결과 (이 화면은 기본 Activity)")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        if (requestCode != PICK_PACK || resultCode != RESULT_OK || uri == null) return
+        val zip = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "음성 팩"
+        Thread {
+            val r = runCatching { contentResolver.openInputStream(uri)!!.use { VoicePack.import(this, zip, it) } }
+            runOnUiThread {
+                r.onSuccess { n ->
+                    prefs.edit().putString(VoicePack.PREF, n).apply()
+                    showPack()
+                    toast("'$n' 가져옴 · 조각 ${VoicePack.coverage(this, n)}/${KakaoNaviMapping.voiceClips().size}개 (없는 문장은 폰 TTS)")
+                }.onFailure { toast("음성 팩을 못 가져왔어요: ${it.message}") }
+            }
+        }.start()
+    }
+
     internal companion object { // 색은 KakaoNaviActivity 검색 화면도 같이 씀
         val BG = 0xFF121418.toInt()
         val CARD = 0xFF1E2128.toInt()
@@ -607,6 +657,7 @@ class MainActivity : Activity() {
         // HUD 테마 색 (앰버·시안·핑크·옐로·그린) — 버튼 글자색으로 미리 보여 줌
         val THEME_COLORS = listOf(0xFFFFB300, 0xFF00E5FF, 0xFFFF4081, 0xFFFFEB3B, 0xFF69F0AE).map { it.toInt() }
         const val TMAP = "com.skt.tmap.ku"
+        const val PICK_PACK = 7
         // prefs "navApp" = 이 목록의 순번 (뒤에만 추가). 0 = 다른 앱 안 띄움 (DayzHUD 안의 카카오 SDK 길안내). 예전 3(카카오내비 앱)은 뺌 → 0으로
         val NAV_APPS = listOf("DayzHUD" to null, "TMAP" to TMAP, "네이버지도" to NaverMapping.PKG)
         fun navApp(p: SharedPreferences) = NAV_APPS.getOrElse(p.getInt("navApp", 0)) { NAV_APPS[0] }

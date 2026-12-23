@@ -103,30 +103,44 @@ object KakaoNaviMapping {
         return (if (d % 10 == 0) "${d / 10}" else "${d / 10}.${d % 10}") + "킬로미터"
     }
 
-    fun voiceText(code: String, dist: String, t: Tbt?, rg: Int?): String? {
+    fun voiceText(code: String, dist: String, t: Tbt?, rg: Int?) = voiceParts(code, dist, t, rg)?.joinToString(" ")
+
+    // 문장을 음성 팩 조각 단위로. 팩에 조각이 다 있으면 이어서 틀고, 아니면 이어 붙인 문장을 폰 TTS로
+    fun voiceParts(code: String, dist: String, t: Tbt?, rg: Int?): List<String>? {
         val near = dist.endsWith("Near") || dist.endsWith("AtPos")
         return when (code.removePrefix("KNVoiceCode_")) {
             "Turn" -> {
                 if (t == null || rg == null) return null
-                if (rg == 101) return if (dist.endsWith("AtPos")) "목적지에 도착했습니다" else "${spokenDistance(t.turnDistance)} 앞 목적지입니다"
+                val d = "${spokenDistance(t.turnDistance)} 앞"
+                if (rg == 101) return if (dist.endsWith("AtPos")) listOf("목적지에 도착했습니다") else listOf(d, "목적지입니다")
                 val w = turnWords(rg) ?: return null
                 when {
-                    near || t.turnDistance <= 0 -> "잠시 후 ${w}입니다"
-                    dist.endsWith("Far") && t.turnName.isNotBlank() -> "${spokenDistance(t.turnDistance)} 앞, ${t.turnName} 방면 ${w}입니다"
-                    else -> "${spokenDistance(t.turnDistance)} 앞 ${w}입니다"
+                    near || t.turnDistance <= 0 -> listOf("잠시 후", "${w}입니다")
+                    dist.endsWith("Far") && t.turnName.isNotBlank() -> listOf("$d,", "${t.turnName} 방면", "${w}입니다") // 길 이름은 팩에 없음 → TTS
+                    else -> listOf(d, "${w}입니다")
                 }
             }
             "Safety" -> {
                 if (t == null || !t.safe) return null
                 val w = SAFETY_WORDS[t.safeCode] ?: return null
-                val limit = if (t.safeSpeedLimit > 0) ", 제한속도 ${t.safeSpeedLimit}킬로미터입니다" else "입니다"
-                "${spokenDistance(t.safeDistance)} 앞 $w$limit"
+                val d = "${spokenDistance(t.safeDistance)} 앞"
+                if (t.safeSpeedLimit > 0) listOf(d, "$w,", "제한속도 ${t.safeSpeedLimit}킬로미터입니다") else listOf(d, "${w}입니다")
             }
-            "OutOfRoute" -> "경로를 벗어났습니다. 다시 탐색합니다"
-            "RouteChanged" -> "새 경로로 안내합니다"
-            "EndGuide" -> "목적지에 도착했습니다. 안내를 마칩니다"
+            "OutOfRoute" -> listOf("경로를 벗어났습니다. 다시 탐색합니다")
+            "RouteChanged" -> listOf("새 경로로 안내합니다")
+            "EndGuide" -> listOf("목적지에 도착했습니다. 안내를 마칩니다")
             else -> null
         }
+    }
+
+    // 음성 팩에 넣을 조각 전부 (docs/voice-pack/clips.txt 와 같아야 함 — 테스트가 확인).
+    // ponytail: 거리는 5km까지만. 더 먼 안내·길 이름 든 문장은 폰 TTS
+    fun voiceClips(): List<String> {
+        val safety = SAFETY_WORDS.values.distinct()
+        return (50..5000 step 10).map { "${spokenDistance(it)} 앞" }.distinct() + "잠시 후" +
+            ((1..100) + 1000).mapNotNull(::turnWords).distinct().map { "${it}입니다" } + "목적지입니다" +
+            safety.map { "$it," } + safety.map { "${it}입니다" } + (20..120 step 10).map { "제한속도 ${it}킬로미터입니다" } +
+            listOf("목적지에 도착했습니다", "경로를 벗어났습니다. 다시 탐색합니다", "새 경로로 안내합니다", "목적지에 도착했습니다. 안내를 마칩니다")
     }
 
     // 차 목록 제목을 한 줄로: 넘치면 말줄임 (AA 줄은 줄 수를 못 정하고 두 줄로 감쌈 — 0.1.13 실차).

@@ -1,6 +1,7 @@
 package com.dayz.hud
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class KakaoNaviMappingTest {
@@ -116,6 +117,27 @@ class KakaoNaviMappingTest {
         assertEquals(null, KakaoNaviMapping.voiceText("KNVoiceCode_Safety", "KNVoiceDist_Middle", cam.copy(safeCode = 99), 0))
         assertEquals("경로를 벗어났습니다. 다시 탐색합니다", KakaoNaviMapping.voiceText("KNVoiceCode_OutOfRoute", "KNVoiceDist_None", null, null))
         assertEquals(null, KakaoNaviMapping.voiceText("KNVoiceCode_SchoolZone", "KNVoiceDist_Near", cam, 0))
+    }
+
+    @Test
+    fun voicePackCoversSentences() {
+        // 가이드의 조각 목록 = 앱이 찾는 조각 (규칙을 바꾸면 docs/voice-pack/clips.txt 도 다시)
+        val clips = KakaoNaviMapping.voiceClips()
+        assertEquals(clips.joinToString("\n"), java.io.File("../../docs/voice-pack/clips.txt").readText(Charsets.UTF_8).trim().replace("\r", ""))
+        assertEquals(clips.size, clips.toSet().size)
+        // 길 이름 없는 문장은 5km 안이면 조각이 다 있음
+        for (d in listOf(10, 287, 960, 1_234, 4_990)) for (rg in (1..101) + 1000) for (dist in listOf("Far", "Middle", "Near", "AtPos")) {
+            val parts = KakaoNaviMapping.voiceParts("KNVoiceCode_Turn", "KNVoiceDist_$dist", Tbt(turnDistance = d), rg) ?: continue
+            assertTrue("$parts", clips.containsAll(parts))
+        }
+        for (code in 0..30) for (limit in listOf(0, 30, 110)) {
+            val parts = KakaoNaviMapping.voiceParts("KNVoiceCode_Safety", "KNVoiceDist_Middle", Tbt(safe = true, safeCode = code, safeDistance = 650, safeSpeedLimit = limit), 0) ?: continue
+            assertTrue("$parts", clips.containsAll(parts))
+        }
+        assertEquals(listOf("1킬로미터 앞,", "강남대로 방면", "우회전입니다"),
+            KakaoNaviMapping.voiceParts("KNVoiceCode_Turn", "KNVoiceDist_Far", Tbt(turnDistance = 1_020, turnName = "강남대로"), 2))
+        assertEquals(mapOf("300미터 앞" to "001.ogg", "좌회전입니다" to "002.ogg"),
+            VoicePack.parse("\uFEFF# 주석\r\n300미터 앞\t001.ogg\r\n\n좌회전입니다 \t 002.ogg\n잘못된 줄\n"))
     }
 
     @Test
