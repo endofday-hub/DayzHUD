@@ -93,17 +93,35 @@ class HudCarAppService : CarAppService() {
 
     override fun onCreateSession() = object : Session() {
         init {
-            // 차량 연결이 끊기면 안내도 끝냄 — 도착 뒤 안내가 안 끝나고 남으면 SDK가 계속 돌 수 있음 (11/18 밤 데이터 5.8GB 의심)
+            sessions++
+            main.removeCallbacks(endGuide)
+            // 시동 걸면 HUD도 켜짐 → 느린 재시도(주차 중 1분 간격)를 기다리지 않고 바로 검색
+            HudService.instance?.kivic?.connect()
+            // 차량 연결이 끊기면 안내도 끝냄 — 도착 뒤 안내가 안 끝나고 남으면 SDK가 계속 돌 수 있음 (11/18 밤 데이터 5.8GB 의심).
+            // 단 잠깐 끊김(케이블·무선 흔들림)엔 경로가 꺼지지 않게 1분 기다림 (0.1.17 실차: 순간 끊김에 안내 종료 두 번)
             lifecycle.addObserver(object : DefaultLifecycleObserver {
                 override fun onDestroy(owner: LifecycleOwner) {
+                    sessions--
                     if (!KakaoGuidance.active) return
-                    HudService.log("차량 연결 끊김 → 안내 종료")
-                    KakaoGuidance.stop()
+                    HudService.log("차량 연결 끊김 → 1분 안에 다시 연결 안 되면 안내 종료")
+                    main.removeCallbacks(endGuide)
+                    main.postDelayed(endGuide, GRACE_MS)
                 }
             })
         }
 
         override fun onCreateScreen(intent: Intent): Screen = NavScreen(carContext)
+    }
+
+    companion object {
+        private const val GRACE_MS = 60_000L
+        private val main = Handler(Looper.getMainLooper())
+        private var sessions = 0
+        private val endGuide = Runnable {
+            if (sessions > 0 || !KakaoGuidance.active) return@Runnable
+            HudService.log("차량 연결 1분 넘게 끊김 → 안내 종료")
+            KakaoGuidance.stop()
+        }
     }
 }
 

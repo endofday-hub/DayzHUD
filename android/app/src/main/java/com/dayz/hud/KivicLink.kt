@@ -14,6 +14,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.UUID
@@ -25,6 +26,7 @@ class KivicLink(
     private val ctx: Context,
     private val log: (String) -> Unit,
     private val onReady: () -> Unit = {},
+    private val busy: () -> Boolean = { false }, // 안내 중이면 계속 빨리 찾음
 ) {
 
     private val main = Handler(Looper.getMainLooper())
@@ -35,15 +37,20 @@ class KivicLink(
     private val inbox = ByteArrayOutputStream()
     private var inFrame = false
     private var wanted = false // connect() ~ close() 사이
+    private var failSince = 0L // 연결 못 한 채로 재시도 시작한 때 (0 = 연결됨·방금 connect())
     var ready = false
         private set
 
     private val scanner get() = ctx.getSystemService(BluetoothManager::class.java).adapter?.bluetoothLeScanner
 
+    // 시동(차량 화면 연결) 때도 불림 → 느린 재시도 중이어도 바로 다시 검색
     fun connect() {
         wanted = true
+        failSince = 0L
         main.removeCallbacks(retry)
-        if (gatt != null) return log("이미 연결 중")
+        if (gatt != null) return
+        main.removeCallbacks(stopScan)
+        scanner?.stopScan(scanCb) // 검색 중이었으면 처음부터
         scan()
     }
 
@@ -94,8 +101,12 @@ class KivicLink(
         log(reason)
         reset()
         if (!wanted) return
-        log("${RETRY_MS / 1000}초 후 재연결")
-        main.postDelayed(retry, RETRY_MS)
+        // 주차 중 HUD가 꺼져 있으면 하루 종일 20초마다 검색함 (0.1.17 실차: 아침 도착 뒤 저녁까지) → 10분 넘게 못 찾고 안내도 없으면 1분마다
+        val now = SystemClock.elapsedRealtime()
+        if (failSince == 0L) failSince = now
+        val wait = if (now - failSince >= SLOW_AFTER_MS && !busy()) SLOW_RETRY_MS else RETRY_MS
+        log("${wait / 1000}초 후 재연결")
+        main.postDelayed(retry, wait)
     }
 
     private val retry = Runnable { if (wanted && gatt == null) scan() }
@@ -212,6 +223,7 @@ class KivicLink(
     private fun becomeReady() {
         main.removeCallbacks(forceMode)
         ready = true
+        failSince = 0L
         send(KivicPacket.mode(KivicPacket.MODE_TBT))
         feedWatchdog()
         log("준비 완료 — TBT 전송 가능")
@@ -277,6 +289,8 @@ class KivicLink(
 
     companion object {
         private const val RETRY_MS = 5_000L
+        private const val SLOW_AFTER_MS = 10 * 60_000L
+        private const val SLOW_RETRY_MS = 60_000L
         private const val ALIVE_TIMEOUT_MS = 12_000L // 원본 앱과 같은 값
         private const val REPEAT_MS = 2_000L
         private val NUS: UUID = UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e")

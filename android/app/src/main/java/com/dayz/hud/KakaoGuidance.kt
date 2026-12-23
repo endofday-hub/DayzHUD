@@ -379,6 +379,7 @@ object KakaoGuidance :
 
     // 목적지 없이 주행: 카메라·구간단속·속도만 HUD·차량 화면으로 (지도엔 교통 정보)
     fun safeDrive() {
+        if (safeMode && active) return // 버튼 두 번 눌림 (0.1.17 실차: 같은 순간 '안전운행 시작' 두 번)
         lastTo = null
         lastVia = null
         preview = null

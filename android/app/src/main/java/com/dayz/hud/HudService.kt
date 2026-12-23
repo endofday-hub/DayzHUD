@@ -38,7 +38,7 @@ class HudService : Service() {
         super.onCreate()
         openLog(dumpDir(this))
         val prefs = getSharedPreferences("hud", MODE_PRIVATE)
-        kivic = KivicLink(this, ::log) { kivic.sendFrames(KivicPacket.settings(HudSettings.load(prefs))) }
+        kivic = KivicLink(this, ::log, { kivic.sendFrames(KivicPacket.settings(HudSettings.load(prefs))) }) { KakaoGuidance.active }
         tmap = TmapSource(this, ::log) { kivic.sendTbt(it) }
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(CHANNEL, "HUD 연결", NotificationManager.IMPORTANCE_LOW))
