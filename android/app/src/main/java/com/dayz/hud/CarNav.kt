@@ -314,17 +314,33 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
             t.laneTurnInfo.forEachIndexed { i, bits ->
                 val ok = t.laneAvailable.getOrElse(i) { 0 }
                 val r = RectF(i * cell + 10f, 8f, (i + 1) * cell - 10f, cell - 4f)
-                // 버스전용 차로(laneEtc 64)는 파란 바탕
-                if (t.laneEtc.getOrElse(i) { 0 } and 64 != 0) c.drawRoundRect(RectF(i * cell + 4f, 4f, (i + 1) * cell - 4f, cell - 2f), 8f, 8f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC1E63C8.toInt() })
+                if (i > 0) c.drawLine(i * cell.toFloat(), 6f, i * cell.toFloat(), cell - 6f, sep)
+                // 버스전용 차로(laneEtc 64)는 화살표 대신 파란 버스
+                if (t.laneEtc.getOrElse(i) { 0 } and 64 != 0) { drawBus(c, r); return@forEachIndexed }
                 // 회색 먼저, 흰색을 위에
                 val dirs = CarManeuver.laneDirs(bits)
                 val withU = dirs.size > 1 && dirs.any { it.bit == 1 }
                 for (white in listOf(false, true)) for (d in dirs) {
                     if ((ok and d.bit != 0) == white) drawArrow(c, r, d.arrow, null, if (white) laneColors?.getOrNull(i) ?: Color.WHITE else 0xFF6E7380.toInt(), withU)
                 }
-                if (i > 0) c.drawLine(i * cell.toFloat(), 6f, i * cell.toFloat(), cell - 6f, sep)
             }
         }
+    }
+
+    // 정면에서 본 파란 버스: 몸체, 흰 앞유리·전조등, 아래 바퀴 두 개
+    private fun drawBus(c: Canvas, r: RectF) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF1E88E5.toInt() }
+        val w = r.width() * 0.9f
+        val h = r.height() * 0.8f
+        val l = r.centerX() - w / 2
+        val t = r.centerY() - h / 2
+        c.drawRoundRect(RectF(l + w * 0.1f, t + h * 0.8f, l + w * 0.32f, t + h), 3f, 3f, p) // 바퀴
+        c.drawRoundRect(RectF(l + w * 0.68f, t + h * 0.8f, l + w * 0.9f, t + h), 3f, 3f, p)
+        c.drawRoundRect(RectF(l, t, l + w, t + h * 0.88f), w * 0.16f, w * 0.16f, p) // 몸체
+        p.color = Color.WHITE
+        c.drawRoundRect(RectF(l + w * 0.12f, t + h * 0.12f, l + w * 0.88f, t + h * 0.5f), 3f, 3f, p) // 앞유리
+        c.drawCircle(l + w * 0.24f, t + h * 0.7f, w * 0.08f, p) // 전조등
+        c.drawCircle(l + w * 0.76f, t + h * 0.7f, w * 0.08f, p)
     }
 
     private fun estimate(t: Tbt) = estimate(t.totalDistance, t.totalTime)
