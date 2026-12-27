@@ -135,6 +135,9 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
     init {
         nav.setNavigationManagerCallback(object : NavigationManagerCallback {
             override fun onStopNavigation() { // 차에서 다른 내비를 켜면
+                // 차량 연결이 끊길 때도 라이브러리가 세션을 닫으며 이걸 부름 (화면은 이미 닫힌 뒤) → 무시하고 1분 유예(HudCarAppService)에 맡김.
+                // 안 그러면 순간 끊김에도 안내가 바로 꺼짐 (0.1.18 실차: 5초 끊김에 안내 종료, 하루 6번)
+                if (lifecycle.currentState == Lifecycle.State.DESTROYED) return HudService.log("차량: 연결 끊김으로 온 안내 중지 요청 무시")
                 HudService.log("차량: 안내 중지 요청 받음")
                 KakaoGuidance.stop()
             }
