@@ -12,6 +12,8 @@ import android.speech.tts.UtteranceProgressListener
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
 import com.kakaomobility.knsdk.KNLanguageType
 import com.kakaomobility.knsdk.KNRouteAvoidOption
 import com.kakaomobility.knsdk.KNRoutePriority
@@ -222,6 +224,8 @@ object KakaoGuidance :
     private var lastHighway = ""
     private var lastBusLane: String? = null
     private var inSection = false
+    private var lastLocAt = 0L
+    private var versionLogged = false
     // 고른 경로 종류 (재탐색·SDK 자동 재탐색도 이걸로). 경로 선택에서 바뀜
     private var priority = KNRoutePriority.KNRoutePriority_Recommand
     private var avoid = 0
@@ -250,6 +254,14 @@ object KakaoGuidance :
     fun init(app: Application, done: (KNError?) -> Unit) {
         this.app = app
         HudService.openLog(dumpDir(app)) // 차에서 바로 시작해 HUD 서비스가 없어도 로그 파일에
+        // 진단: 업데이트 뒤 첫 주행에만 위치가 밀림 (0.1.18 실차: 첫 주행 내내 위치 간격 0.4~1.2초, 다음부터 0.5초 일정) → 첫 실행 표시
+        if (!versionLogged) {
+            versionLogged = true
+            val p = app.getSharedPreferences("hud", Context.MODE_PRIVATE)
+            val first = p.getString("lastVersion", null) != BuildConfig.VERSION_NAME
+            if (first) p.edit().putString("lastVersion", BuildConfig.VERSION_NAME).apply()
+            log("앱 ${BuildConfig.VERSION_NAME} pid ${Process.myPid()}${if (first) " — 업데이트 후 첫 실행" else ""}")
+        }
         if (ready) return done(null)
         KNSDK.install(app, "${app.filesDir}/knsdk")
         KNSDK.initializeWithAppKey(
@@ -436,6 +448,7 @@ object KakaoGuidance :
         log(if (safeMode) "카카오 안전운행 끝" else "카카오 안내 끝")
         guidance = null
         safeMode = false
+        lastLocAt = 0L
         audio()?.abandonAudioFocusRequest(focus) // 음성 도중 끝나도 음악 볼륨 되돌림
         state = null
         send(TmapMapping.ENDED)
@@ -480,6 +493,14 @@ object KakaoGuidance :
         view?.guidanceDidUpdateLocation(g, loc)
         val gps = loc.gpsMatched
         val here = loc.location
+        // 진단: 위치가 1.5초 넘게 늦게 오면 기록 — 측위 자체가 늦은지(측위 후 시간·제공자·hdop) SDK 처리가 늦은지 가르기
+        val now = SystemClock.elapsedRealtime()
+        val gap = now - lastLocAt
+        if (lastLocAt != 0L && gap in 1_500L..60_000L) {
+            val age = gps.timestamp?.let { System.currentTimeMillis() - it.timeInMillis }
+            log("위치 늦음 ${gap}ms · 측위 후 ${age}ms · ${gps.provider} hdop ${gps.hdop} lag ${gps.estimatedTimeLag} valid ${gps.valid}")
+        }
+        lastLocAt = now
         val dir = g.routeGuide?.curDirection
         val next = g.routeGuide?.nextDirection
         val trip = g.trip
