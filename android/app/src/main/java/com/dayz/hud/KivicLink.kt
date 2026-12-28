@@ -9,11 +9,14 @@ import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -54,11 +57,30 @@ class KivicLink(
         scan()
     }
 
+    private val prefs get() = ctx.getSharedPreferences("hud", Context.MODE_PRIVATE)
+    private var scans = 0
+
+    // 폰 화면이 꺼져 있으면 Android가 조건 없는 검색을 막는다 ("Cannot start unfiltered scan in screen-off").
+    // 0.1.19 실차: 업데이트 뒤 첫 시동에 화면이 꺼진 채라 3분 반 동안 못 찾음 → 한 번 찾은 HUD의 주소·이름으로 거른 검색은 화면이 꺼져도 됨.
+    // HUD를 바꿨을 때를 위해 화면이 켜져 있으면 조건 없는 검색과 번갈아
     private fun scan() {
         val s = scanner ?: return drop("블루투스가 꺼져 있음")
-        log("KIVIC HUD 검색 중…")
-        s.startScan(scanCb)
+        val filters = knownFilters()
+        val screenOn = ctx.getSystemService(PowerManager::class.java)?.isInteractive != false
+        if (filters.isNotEmpty() && (!screenOn || scans++ % 2 == 0)) {
+            log("KIVIC HUD 검색 중… (기억한 HUD)")
+            s.startScan(filters, ScanSettings.Builder().build(), scanCb)
+        } else {
+            log("KIVIC HUD 검색 중…")
+            s.startScan(scanCb)
+        }
         main.postDelayed(stopScan, 15_000)
+    }
+
+    private fun knownFilters(): List<ScanFilter> = buildList {
+        // 여럿이면 하나만 맞아도 걸림. HUD는 랜덤 주소라 주소 필터가 안 걸리는 폰이 있을 수 있어 이름도 같이
+        prefs.getString(KEY_ADDR, null)?.let { add(ScanFilter.Builder().setDeviceAddress(it).build()) }
+        prefs.getString(KEY_NAME, null)?.let { add(ScanFilter.Builder().setDeviceName(it).build()) }
     }
 
     // TMAP 콜백 등 아무 스레드에서 불러도 된다
@@ -137,7 +159,10 @@ class KivicLink(
             if (!name.contains("KIVIC HUD") || gatt != null) return
             main.removeCallbacks(stopScan)
             scanner?.stopScan(this)
-            log("발견: $name ${result.device.address}")
+            // 어느 검색으로 찾았는지와 광고 내용(서비스 UUID·제조사 ID): 기억한 HUD 검색이 안 걸리면 다른 필터 고를 근거
+            val adv = result.scanRecord?.let { r -> " uuid=${r.serviceUuids} maker=${r.manufacturerSpecificData?.let { m -> (0 until m.size()).map { m.keyAt(it) } }}" } ?: ""
+            log("발견: $name ${result.device.address}$adv")
+            prefs.edit().putString(KEY_ADDR, result.device.address).putString(KEY_NAME, name).apply()
             gatt = result.device.connectGatt(ctx, false, gattCb, BluetoothDevice.TRANSPORT_LE)
         }
 
@@ -289,6 +314,8 @@ class KivicLink(
 
     companion object {
         private const val RETRY_MS = 5_000L
+        private const val KEY_ADDR = "hudAddr"
+        private const val KEY_NAME = "hudName"
         private const val SLOW_AFTER_MS = 10 * 60_000L
         private const val SLOW_RETRY_MS = 60_000L
         private const val ALIVE_TIMEOUT_MS = 12_000L // 원본 앱과 같은 값
