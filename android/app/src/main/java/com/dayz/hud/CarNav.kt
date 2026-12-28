@@ -9,6 +9,7 @@ import android.text.Spanned
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Picture
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.ColorSpace
@@ -433,7 +434,7 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
             canvas.save()
             canvas.translate(v.right - PANEL_MARGIN - barSpace - b.width * s, v.top + PANEL_MARGIN)
             canvas.scale(s, s)
-            canvas.drawBitmap(b, 0f, 0f, carPaint)
+            canvas.drawPicture(b)
             canvas.restore()
         }
         hwOverlay?.let { b ->
@@ -453,7 +454,7 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
             canvas.save()
             canvas.translate(left, y)
             canvas.scale(s, s)
-            canvas.drawBitmap(b, 0f, 0f, carPaint)
+            canvas.drawPicture(b)
             canvas.restore()
         }
     }
@@ -838,8 +839,9 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
     // ── 정보판: 현재 속도, 카메라·주의 지점(제한속도·거리), 돌발 ──
     // AA 템플릿엔 속도·카메라 칸이 없어서 직접 그린다 (바탕 없이 글자·표지만, 글자엔 그림자). 위치는 왼쪽 칸 회전 카드 바로 아래.
     // 지도 마커로 그리면 지도 SDK가 카메라·마커를 다른 프레임에 반영해 떨림 → 지도 그림 위에 화면 좌표로 합성 (CarCompositor)
-    @Volatile private var panelOverlay: Bitmap? = null
-    @Volatile private var hwOverlay: Bitmap? = null
+    // 비트맵으로 그려 줄이면(실차 800x374에서 0.5~0.7배) 글자·표지가 뭉개짐 → 그리기 명령(Picture)으로 두고 줄인 크기로 다시 그림
+    @Volatile private var panelOverlay: Picture? = null
+    @Volatile private var hwOverlay: Picture? = null
     private var cardKey = ""
 
     private fun updateCard(@Suppress("UNUSED_PARAMETER") m: KNMapControlManager, s: KakaoGuidance.State?) {
@@ -860,7 +862,7 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
     }
 
     // 오른쪽 위에 붙는 정보판, 바탕 없음: 오른쪽 열에 속도 → 그 아래 제한속도 표지 → 글줄(오른쪽 맞춤)
-    private fun panelBitmap(speed: Int, t: Tbt?, ev: KakaoGuidance.RoadEvent?, bus: Pair<Int, Int>? = null): Bitmap {
+    private fun panelBitmap(speed: Int, t: Tbt?, ev: KakaoGuidance.RoadEvent?, bus: Pair<Int, Int>? = null): Picture {
         val limit = t?.safeSpeedLimit ?: 0
         val lines = buildList {
             // 구간단속 중이면 "구간 단속중"이 대신하므로 "구간단속 중 n km" 줄은 뺌
@@ -878,8 +880,7 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
         val cx = w - 62f // 속도·표지 열 가운데
         val top = if (limit > 0) 206 else 108 // 속도(108) + 표지(98)
         val h = top + lines.size * 36 + (if (lines.isEmpty()) 0 else 8)
-        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
-            val c = Canvas(it)
+        return record(w, h) { c ->
             val fill = Paint(Paint.ANTI_ALIAS_FLAG)
             // 바탕이 없으니 지도 위에서도 읽히게 글자에 그림자
             val mid = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; isFakeBoldText = true; setShadowLayer(6f, 0f, 2f, Color.BLACK) }
@@ -910,7 +911,7 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
                 c.drawText(text, end, y, right)
                 if (icon != null) {
                     val x = end - right.measureText(text) - 36f
-                    c.drawBitmap(icon, null, RectF(x, y - 24f, x + 30f, y + 6f), null)
+                    c.drawBitmap(icon, null, RectF(x, y - 24f, x + 30f, y + 6f), carPaint)
                 }
                 y += 36f
             }
@@ -918,17 +919,21 @@ class NavScreen(ctx: CarContext) : Screen(ctx), SurfaceCallback {
     }
 
     // 왼쪽 위 고속도로 시설 카드: 먼 곳이 위, 가장 가까운 곳이 맨 아래 (지나가면 아래 카드부터 바뀜)
-    private fun highwayBitmap(hw: List<KakaoGuidance.Highway>): Bitmap {
+    private fun highwayBitmap(hw: List<KakaoGuidance.Highway>): Picture {
         val w = PANEL_W
         val h = hw.sumOf { hwCardH(it) + HW_GAP } - HW_GAP
-        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
-            val c = Canvas(it)
+        return record(w, h) { c ->
             var top = 0f
             for (item in hw.asReversed()) {
                 hwCard(c, top, w.toFloat(), item)
                 top += hwCardH(item) + HW_GAP
             }
         }
+    }
+
+    private fun record(w: Int, h: Int, draw: (Canvas) -> Unit) = Picture().apply {
+        draw(beginRecording(w, h))
+        endRecording()
     }
 
     private val HW_GAP = 6
