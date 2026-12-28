@@ -480,6 +480,8 @@ object KakaoGuidance :
         log("카카오 안내 종료")
         view?.guidanceGuideEnded(g, false)
         end()
+        // 도착으로 끝나도 SDK 안내는 계속 돌며 위치를 처리함 (0.1.19 실차: 도착 뒤 밤새 위치 콜백) → 그 사이 새 안내가 없으면 멈춤
+        main.post { if (guidance == null) runCatching { g.stop() } }
     }
 
     override fun guidanceDidUpdateRoutes(g: KNGuidance, routes: List<KNRoute>, info: KNMultiRouteInfo?) {
