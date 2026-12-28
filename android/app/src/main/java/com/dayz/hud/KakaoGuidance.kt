@@ -225,6 +225,7 @@ object KakaoGuidance :
     private var lastBusLane: String? = null
     private var inSection = false
     private var lastLocAt = 0L
+    private var lastLocPos: Pair<Double, Double>? = null
     private var versionLogged = false
     // 고른 경로 종류 (재탐색·SDK 자동 재탐색도 이걸로). 경로 선택에서 바뀜
     private var priority = KNRoutePriority.KNRoutePriority_Recommand
@@ -449,6 +450,7 @@ object KakaoGuidance :
         guidance = null
         safeMode = false
         lastLocAt = 0L
+        lastLocPos = null
         audio()?.abandonAudioFocusRequest(focus) // 음성 도중 끝나도 음악 볼륨 되돌림
         state = null
         send(TmapMapping.ENDED)
@@ -495,14 +497,18 @@ object KakaoGuidance :
         view?.guidanceDidUpdateLocation(g, loc)
         val gps = loc.gpsMatched
         val here = loc.location
-        // 진단: 위치가 1.5초 넘게 늦게 오면 기록 — 측위 자체가 늦은지(측위 후 시간·제공자·hdop) SDK 처리가 늦은지 가르기
+        // 진단: 위치가 1.5초 넘게 늦게 왔는데 그동안 30m 넘게 움직였으면 기록 — 측위 자체가 늦은지(측위 후 시간·제공자·hdop) SDK 처리가 늦은지 가르기.
+        // 서 있으면 SDK가 위치를 안 보내서 늦음이 정상 (0.1.19 실차: 늦음 37건 전부 신호 대기) → 움직인 경우만
         val now = SystemClock.elapsedRealtime()
         val gap = now - lastLocAt
-        if (lastLocAt != 0L && gap in 1_500L..60_000L) {
+        val p = gps.pos?.let { it.x to it.y }
+        val moved = p?.let { (x, y) -> lastLocPos?.let { (lx, ly) -> Math.hypot(x - lx, y - ly) } }
+        if (guidance != null && lastLocAt != 0L && gap in 1_500L..60_000L && moved != null && moved > 30) {
             val age = gps.timestamp?.let { System.currentTimeMillis() - it.timeInMillis }
-            log("위치 늦음 ${gap}ms · 측위 후 ${age}ms · ${gps.provider} hdop ${gps.hdop} lag ${gps.estimatedTimeLag} valid ${gps.valid}")
+            log("위치 늦음 ${gap}ms · ${moved.toInt()}m 이동 · 측위 후 ${age}ms · ${gps.provider} hdop ${gps.hdop} lag ${gps.estimatedTimeLag} valid ${gps.valid}")
         }
         lastLocAt = now
+        lastLocPos = p
         val dir = g.routeGuide?.curDirection
         val next = g.routeGuide?.nextDirection
         val trip = g.trip
